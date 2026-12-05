@@ -27,11 +27,17 @@ class AscendExternalDFlash2Config(DFlash2SpeculatorConfig):
         hf = draft.hf_config
         if spec.num_speculative_tokens != DMTP_NUM_SPECULATIVE_TOKENS:
             raise ValueError("mtp_dflash2 requires num_speculative_tokens=7.")
-        if (
-            hf.dflash_config.get("block_size", getattr(hf, "block_size", None)) != DMTP_BLOCK_SIZE
-            or cls(spec).sample_from_anchor
-        ):
-            raise ValueError("mtp_dflash2 requires an eight-position DFlash2 block with seven mask slots.")
+        if cls(spec).sample_from_anchor:
+            raise ValueError(
+                "mtp_dflash2 requires a fill-in DFlash2 draft, but the draft sets sample_from_anchor=True."
+            )
+        # Standard DFlash2 exports may omit the training block size. The
+        # proposer and grouped convolutions take their width from num_query_tokens.
+        block_size = hf.dflash_config.get("block_size")
+        if block_size is None:
+            block_size = getattr(hf, "block_size", None)
+        if block_size is not None and block_size != DMTP_BLOCK_SIZE:
+            raise ValueError(f"mtp_dflash2 expects a DFlash2 block_size of {DMTP_BLOCK_SIZE}, got {block_size!r}.")
         if spec.draft_sample_method != "greedy" or spec.enable_adaptive_verification:
             raise ValueError("mtp_dflash2 requires greedy drafting with adaptive verification disabled.")
         target = spec.target_model_config

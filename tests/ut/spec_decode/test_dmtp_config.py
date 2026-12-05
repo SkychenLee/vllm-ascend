@@ -161,7 +161,7 @@ def test_external_dflash2_rejects_mismatched_draft_checkpoints(external_config):
     draft = spec.draft_model_config
     hf = draft.hf_config
     hf.dflash_config["sample_from_anchor"] = True
-    with pytest.raises(ValueError, match="seven mask slots"):
+    with pytest.raises(ValueError, match="sample_from_anchor=True"):
         AscendExternalDFlash2Config.apply_options(spec)
     del hf.dflash_config["sample_from_anchor"]
     hf.draft_vocab_size -= 1
@@ -172,6 +172,21 @@ def test_external_dflash2_rejects_mismatched_draft_checkpoints(external_config):
     AscendExternalDFlash2Config.apply_options(spec)
     draft.architectures = ["DFlash2T1ResidualDraftModel"]
     with pytest.raises(ValueError, match="requires a DFlash2DraftModel"):
+        AscendExternalDFlash2Config.apply_options(spec)
+
+
+def test_external_dflash2_infers_fill_in_width_without_export_metadata(external_config):
+    spec = external_config.speculative_config
+    hf = spec.draft_model_config.hf_config
+    del hf.dflash_config["block_size"]
+    AscendExternalDFlash2Config.apply_options(spec)
+    assert AscendExternalDFlash2Config(spec).num_query_tokens == 8
+
+    hf.dflash_config["block_size"] = None
+    hf.block_size = 8
+    AscendExternalDFlash2Config.apply_options(spec)
+    hf.block_size = 4
+    with pytest.raises(ValueError, match="block_size of 8, got 4"):
         AscendExternalDFlash2Config.apply_options(spec)
 
 
