@@ -44,6 +44,9 @@ class AscendDMTPSpeculator(AscendDFlashSpeculator):
 
     def load_model(self, target_model: torch.nn.Module) -> None:
         super().load_model(target_model)
+        # The ordinary DFlash2 draft may have a private LM head. Native T1
+        # always uses the same language model that owns the native MTP layer.
+        self._target_language_model = getattr(target_model, "language_model", target_model)
         self._batched_native = not self.vllm_config.model_config.enforce_eager
         self.native_mtp = NativeMTP.from_target(self.vllm_config, target_model, paged=self._batched_native)
         self._native_caches: dict[int, NativeMTPCache] = {}
@@ -75,7 +78,7 @@ class AscendDMTPSpeculator(AscendDFlashSpeculator):
 
                 def forward(mode):
                     self.native_batch.forward(
-                        desc.num_reqs, desc.num_tokens, metadata, self.model, self._t1_hidden, self._t1
+                        desc.num_reqs, desc.num_tokens, metadata, self._target_language_model, self._t1_hidden, self._t1
                     )
 
                 return forward
@@ -104,7 +107,7 @@ class AscendDMTPSpeculator(AscendDFlashSpeculator):
         if desc.cg_mode == CUDAGraphMode.FULL:
             self.native_cudagraph_manager.run_fullgraph(desc)
         else:
-            self.native_batch.forward(n, t, metadata, self.model, self._t1_hidden, self._t1)
+            self.native_batch.forward(n, t, metadata, self._target_language_model, self._t1_hidden, self._t1)
 
     def add_request(self, req_index: int, new_req_data: NewRequestData) -> None:
         # MRV2 calls this on admission, preemption/recomputation and slot reuse.
@@ -157,7 +160,8 @@ class AscendDMTPSpeculator(AscendDFlashSpeculator):
             )
             self._native_caches[slot] = cache
             self._t1_hidden[row].copy_(hidden[-1])
-        self._t1[:n] = self.model.logits_processor.get_top_tokens(self.model.lm_head, self._t1_hidden[:n])
+        target = self._target_language_model
+        self._t1[:n] = target.logits_processor.get_top_tokens(target.lm_head, self._t1_hidden[:n])
 
     @torch.inference_mode()
     def propose(
@@ -193,7 +197,7 @@ class AscendDMTPSpeculator(AscendDFlashSpeculator):
             if self._batched_native:
                 self.native_batch.prepare_dummy(1, count)
                 metadata = self.native_batch.attention_metadata(1, count, count)
-                self.native_batch.forward(1, count, metadata, self.model, self._t1_hidden, self._t1)
+                self.native_batch.forward(1, count, metadata, self._target_language_model, self._t1_hidden, self._t1)
             else:
                 self.native_mtp.append(self.native_mtp.empty_cache(0), ids, last_hidden_states[:count], positions)
         return super().propose(
@@ -216,6 +220,9 @@ class AscendDMTPSpeculator(AscendDFlashSpeculator):
             num_speculative_tokens,
         )
 
+    def _query_model_inputs(self, input_ids: torch.Tensor) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+        return None, self.model.embed_dmtp_inputs(input_ids.flatten(), self._t1_hidden[: input_ids.shape[0]])
+
     def _generate_draft(
         self, num_reqs, num_tokens_padded, attn_metadata, slot_mappings, num_tokens_across_dp, cudagraph_runtime_mode
     ) -> None:
@@ -234,9 +241,9 @@ class AscendDMTPSpeculator(AscendDFlashSpeculator):
             batch_descriptor=BatchDescriptor(num_tokens=num_tokens_padded),
             is_padding=self.input_buffers.is_padding[:num_tokens_padded],
         ):
-            embeds = self.model.embed_dmtp_inputs(input_ids.flatten(), self._t1_hidden[: input_ids.shape[0]])
+            query_ids, embeds = self._query_model_inputs(input_ids)
             hidden = self.model(
-                input_ids=None,
+                input_ids=query_ids,
                 positions=self.input_buffers.positions[:num_tokens_padded],
                 inputs_embeds=embeds,
             )
@@ -246,3 +253,14 @@ class AscendDMTPSpeculator(AscendDFlashSpeculator):
         scores = self.model.model.candidate_selector(ids, unary.view_as(ids), suffix_hidden, self._t1[:num_reqs])
         self.draft_tokens[:num_reqs, 0] = self._t1[:num_reqs]
         self.draft_tokens[:num_reqs, 1:] = _greedy_suffix(ids, scores)
+
+
+class AscendExternalDFlash2Speculator(AscendDMTPSpeculator):
+    """Supply native T1 to an ordinary DFlash2 checkpoint at inference."""
+
+    _speculator_name = "MTP + DFlash2"
+
+    def _query_model_inputs(self, input_ids: torch.Tensor) -> tuple[torch.Tensor, None]:
+        # The external checkpoint embeds [A, T1, MASK x 6] with its own standard
+        # embedding path. Its selector scores the T1 -> T2 edge in the parent.
+        return input_ids.flatten(), None

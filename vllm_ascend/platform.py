@@ -874,7 +874,7 @@ class NPUPlatform(Platform):
         _validate_deepseek_v4_tp_config(vllm_config)
         _validate_direct_reload_config(vllm_config, ascend_config)
         _check_ascend_config(vllm_config, ascend_config)
-        if getattr(vllm_config.speculative_config, "custom_method", None) == "dmtp" or (
+        if getattr(vllm_config.speculative_config, "custom_method", None) in ("dmtp", "mtp_dflash2") or (
             vllm_config.speculative_config is not None
             and vllm_config.speculative_config.draft_model_config is not None
             and "DFlash2T1ResidualDraftModel" in (vllm_config.speculative_config.draft_model_config.architectures or ())

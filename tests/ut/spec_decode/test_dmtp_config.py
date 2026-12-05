@@ -15,17 +15,23 @@ from vllm.v1.worker.gpu.spec_decode.dmtp.config import DMTPSpeculatorConfig  # n
 from vllm.v1.worker.gpu.spec_decode.speculator_config import get_custom_speculator_config_class  # noqa: E402
 
 from vllm_ascend import register_model  # noqa: E402
-from vllm_ascend.worker.v2.spec_decode.dmtp.config import validate_dmtp_engine_config  # noqa: E402
+from vllm_ascend.worker.v2.spec_decode.dmtp.config import (  # noqa: E402
+    AscendExternalDFlash2Config,
+    validate_dmtp_engine_config,
+)
 
 
-def test_custom_method_registration_and_request_validation():
+@pytest.mark.parametrize(
+    ("method", "config_cls"), [("dmtp", DMTPSpeculatorConfig), ("mtp_dflash2", AscendExternalDFlash2Config)]
+)
+def test_custom_method_registration_and_request_validation(method, config_cls):
     register_model()
     register_model()  # Plugin re-entry must not replace or duplicate upstream registration.
-    assert get_custom_speculator_config_class("dmtp") is DMTPSpeculatorConfig
+    assert get_custom_speculator_config_class(method) is config_cls
     spec = SimpleNamespace(
-        custom_method="dmtp", num_speculative_tokens=7, prefill_context_kv_only=False, draft_model_config=None
+        custom_method=method, num_speculative_tokens=7, prefill_context_kv_only=False, draft_model_config=None
     )
-    assert DMTPSpeculatorConfig(spec).num_lookahead_tokens == 8
+    assert config_cls(spec).num_lookahead_tokens == 8
     model = MagicMock(max_logprobs=5)
     model.get_vocab_size.return_value = 248320
     SamplingParams(temperature=0).verify(model, spec, None, None)
@@ -109,6 +115,64 @@ def test_accepts_compatible_dmtp_checkpoint(dmtp_config):
         native_hidden_layer=31, draft_layer_context_windows=[3072, 4096, 8192], hidden_norm_zero_centered_gamma=False
     )
     validate_dmtp_engine_config(dmtp_config)
+
+
+@pytest.fixture
+def external_config(dmtp_config):
+    spec = dmtp_config.speculative_config
+    spec.custom_method = "mtp_dflash2"
+    spec.num_speculative_tokens = 7
+    spec.target_model_config.hf_text_config.num_hidden_layers = 64
+    spec.draft_model_config.architectures = ["DFlash2DraftModel"]
+    hf = spec.draft_model_config.hf_config
+    hf.dflash_config = {"target_layer_ids": [5, 19, 33, 47, 61], "block_size": 8}
+    hf.num_target_layers = 64
+    hf.num_hidden_layers = 5
+    hf.layer_types = ["sliding_attention"] * 5
+    hf.sliding_window = 2048
+    hf.draft_vocab_size = hf.vocab_size
+    return dmtp_config
+
+
+def test_standard_dflash2_uses_its_trained_capture_layers_and_sliding_windows(external_config):
+    spec = external_config.speculative_config
+    AscendExternalDFlash2Config.apply_options(spec)
+    validate_dmtp_engine_config(external_config)
+    with pytest.raises(ValueError, match="DFlash2T1ResidualDraftModel"):
+        DMTPSpeculatorConfig.apply_options(spec)
+    spec.draft_model_config.hf_config.dflash_config["target_layer_ids"] = [5, 64]
+    with pytest.raises(ValueError, match="capture layers"):
+        validate_dmtp_engine_config(external_config)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("num_speculative_tokens", 6), ("draft_sample_method", "probabilistic"), ("enable_adaptive_verification", True)],
+)
+def test_external_dflash2_requires_a_fixed_greedy_proposal(external_config, key, value):
+    spec = external_config.speculative_config
+    setattr(spec, key, value)
+    with pytest.raises(ValueError):
+        AscendExternalDFlash2Config.apply_options(spec)
+
+
+def test_external_dflash2_rejects_mismatched_draft_checkpoints(external_config):
+    spec = external_config.speculative_config
+    draft = spec.draft_model_config
+    hf = draft.hf_config
+    hf.dflash_config["sample_from_anchor"] = True
+    with pytest.raises(ValueError, match="seven mask slots"):
+        AscendExternalDFlash2Config.apply_options(spec)
+    del hf.dflash_config["sample_from_anchor"]
+    hf.draft_vocab_size -= 1
+    with pytest.raises(ValueError, match="full target token vocabulary"):
+        AscendExternalDFlash2Config.apply_options(spec)
+    hf.draft_vocab_size = hf.vocab_size
+    hf.has_own_lm_head = True
+    AscendExternalDFlash2Config.apply_options(spec)
+    draft.architectures = ["DFlash2T1ResidualDraftModel"]
+    with pytest.raises(ValueError, match="requires a DFlash2DraftModel"):
+        AscendExternalDFlash2Config.apply_options(spec)
 
 
 @pytest.mark.parametrize(
@@ -223,6 +287,9 @@ def test_parent_defers_gpu_dmtp_until_ascend_request_state_is_ready(monkeypatch)
     monkeypatch.setattr(spec_decode, "resolve_obj_by_qualname", lambda name: ascend)
     assert spec_decode.init_speculator(config, device, "new-state") is ascend.return_value
     ascend.assert_called_once_with(config, device)
+    spec.custom_method = "mtp_dflash2"
+    assert patch_model_runner.upstream.init_speculator(config, device, "old-state") is None
+    upstream.assert_not_called()
     spec.custom_method = None
     assert patch_model_runner.upstream.init_speculator(config, device, "state") is upstream.return_value
     upstream.assert_called_once_with(config, device, "state")

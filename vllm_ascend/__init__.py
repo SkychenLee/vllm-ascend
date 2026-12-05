@@ -115,6 +115,18 @@ def register_model():
     from .models import register_model
 
     register_model()
+    try:
+        from vllm.v1.worker.gpu.spec_decode.speculator_config import (
+            register_speculative_method,
+            registered_speculative_methods,
+        )
+    except ImportError:
+        # Older vLLM releases do not expose the custom method registry.
+        return
+    if "dmtp" in registered_speculative_methods():
+        register_speculative_method(
+            "mtp_dflash2", "vllm_ascend.worker.v2.spec_decode.dmtp.config.AscendExternalDFlash2Config"
+        )
 
 
 import vllm_ascend.logger  # noqa: E402, F401

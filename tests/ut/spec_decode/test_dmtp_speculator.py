@@ -38,13 +38,16 @@ def _batch(slots, inputs, positions):
     )
 
 
-def test_native_advances_only_the_verified_prefix_and_splices_prompt_successors():
+def test_native_advances_only_the_verified_prefix_and_splices_prompt_successors(monkeypatch):
     spec = dmtp.AscendDMTPSpeculator.__new__(dmtp.AscendDMTPSpeculator)
-    spec._native_caches = {}
-    spec.native_mtp = NativeRecorder()
-    spec.model = SimpleNamespace(
-        lm_head=None, logits_processor=SimpleNamespace(get_top_tokens=lambda _, x: x[:, 0].long())
-    )
+    spec.vllm_config = SimpleNamespace(model_config=SimpleNamespace(enforce_eager=True))
+    # With a private draft head, using it to score native T1 changes every token.
+    processor = SimpleNamespace(get_top_tokens=lambda head, hidden: head(hidden))
+    target = SimpleNamespace(lm_head=lambda x: x[:, 0].long(), logits_processor=processor)
+    spec.model = SimpleNamespace(lm_head=lambda x: x[:, 0].long() + 100, logits_processor=processor)
+    monkeypatch.setattr(dmtp.AscendDFlashSpeculator, "load_model", lambda self, target_model: None)
+    monkeypatch.setattr(dmtp.NativeMTP, "from_target", lambda *args, **kwargs: NativeRecorder())
+    spec.load_model(SimpleNamespace(language_model=target))
     spec._t1 = torch.zeros(4, dtype=torch.long)
     spec._t1_hidden = torch.zeros((4, 1))
     prompt = _batch([1, 0], [[10, 11], [20]], [[0, 1], [0]])
@@ -83,7 +86,7 @@ def test_native_commits_exactly_the_accepted_prefix(rejected):
     spec = dmtp.AscendDMTPSpeculator.__new__(dmtp.AscendDMTPSpeculator)
     spec._native_caches = {0: SimpleNamespace(length=3, slot=0)}
     spec.native_mtp = NativeRecorder()
-    spec.model = SimpleNamespace(
+    spec._target_language_model = SimpleNamespace(
         lm_head=None, logits_processor=SimpleNamespace(get_top_tokens=lambda _, x: x[:, 0].long())
     )
     spec._t1 = torch.zeros(1, dtype=torch.long)
@@ -104,8 +107,9 @@ def test_native_commits_exactly_the_accepted_prefix(rejected):
     assert spec._native_caches[0].length == 3 + width
 
 
-def test_generation_conditions_second_row_and_follows_only_six_edges(monkeypatch):
-    spec = dmtp.AscendDMTPSpeculator.__new__(dmtp.AscendDMTPSpeculator)
+@pytest.mark.parametrize("speculator_cls", [dmtp.AscendDMTPSpeculator, dmtp.AscendExternalDFlash2Speculator])
+def test_generation_conditions_second_row_and_follows_only_six_edges(monkeypatch, speculator_cls):
+    spec = speculator_cls.__new__(speculator_cls)
     spec.num_query_per_req = 8
     spec.hidden_size = 1
     spec.top_k = 2
@@ -122,11 +126,17 @@ def test_generation_conditions_second_row_and_follows_only_six_edges(monkeypatch
 
     class Draft:
         def embed_dmtp_inputs(self, ids, mtp_hidden):
-            assert ids.tolist() == [12, 55] + [999] * 6 + [34, 66] + [999] * 6
+            assert speculator_cls is dmtp.AscendDMTPSpeculator
+            assert ids.tolist() == expected_inputs
             assert torch.equal(mtp_hidden, spec._t1_hidden)
             return torch.arange(16).reshape(16, 1).float()
 
         def __call__(self, input_ids, positions, inputs_embeds):
+            if speculator_cls is dmtp.AscendExternalDFlash2Speculator:
+                assert input_ids.tolist() == expected_inputs
+                assert inputs_embeds is None
+                return positions.reshape(-1, 1).float()
+            assert input_ids is None
             return inputs_embeds
 
         def compute_candidates(self, hidden):
@@ -139,7 +149,36 @@ def test_generation_conditions_second_row_and_follows_only_six_edges(monkeypatch
             # After predecessor rank 0 choose rank 1, and vice versa.
             return torch.tensor([[1.0, 2.0], [2.0, 1.0]]).expand(2, 6, 2, 2)
 
+    expected_inputs = [12, 55] + [999] * 6 + [34, 66] + [999] * 6
     spec.model = Draft()
     spec.model.model = spec.model
     spec._generate_draft(2, 16, {}, {}, None, None)
     assert spec.draft_tokens.tolist() == [[55, 21, 30, 41, 50, 61, 70], [66, 101, 110, 121, 130, 141, 150]]
+
+
+def test_external_selector_conditions_on_native_token_id():
+    from vllm_ascend.models.qwen3_dflash2 import _score_edges
+
+    rng = torch.Generator().manual_seed(41)
+    predecessors = torch.randn(64, 5, generator=rng)
+    successors = torch.randn(64, 5, generator=rng)
+    ids = torch.arange(42).reshape(2, 7, 3)
+    logits = torch.randn(2, 7, 3, generator=rng)
+    hidden = torch.randn(2, 7, 5, generator=rng)
+    anchor = torch.tensor([50, 51])
+
+    def select(ids, logits, hidden, previous):
+        scores = _score_edges(predecessors, successors, ids, logits, hidden, previous, 3)
+        return dmtp._greedy_suffix(ids, scores)
+
+    ordinary = select(ids, logits, hidden, anchor)
+    # For the same backbone features, anchoring at the ordinary first choice
+    # reproduces the remainder of that chain.
+    suffix = select(ids[:, 1:], logits[:, 1:], hidden[:, 1:], ordinary[:, 0])
+    assert torch.equal(suffix, ordinary[:, 1:])
+    # A native T1 outside the ordinary first top-k can still score the T2 edge.
+    native = torch.tensor([62, 63])
+    forced = select(ids[:, 1:], logits[:, 1:], hidden[:, 1:], native)
+    t2_scores = logits[:, 1] + (predecessors[native, None] * hidden[:, 1, None] * successors[ids[:, 1]]).sum(-1)
+    expected = ids[:, 1].gather(1, t2_scores.argmax(dim=1, keepdim=True))
+    assert torch.equal(forced[:, :1], expected)

@@ -876,3 +876,32 @@ tokens by wall time for each run. The pooled acceptance length is
 `1 + accepted_tokens / num_drafts`, using the differences in
 `vllm:spec_decode_num_accepted_tokens_total` and `vllm:spec_decode_num_drafts_total`
 from `/metrics` over the measured requests.
+
+### Native MTP with an external DFlash2 draft
+
+On Ascend, `mtp_dflash2` combines the target's native MTP layer with a standard
+`DFlash2DraftModel` trained for the same target and token IDs. Native MTP
+proposes T1. The external draft embeds the anchor, T1 and six mask tokens using
+its ordinary token embeddings. Its candidate selector starts at T1 to propose
+T2 through T7. The target verifies all seven proposals. This method uses the
+published draft weights directly and requires no trained T1 residual projection.
+
+To serve the BF16 Qwen3.6-27B target and the JetBrains draft on two A3 NPUs,
+start the server with the paired vLLM and vLLM-Ascend installations.
+
+```bash
+export ASCEND_RT_VISIBLE_DEVICES=0,1
+export HCCL_OP_EXPANSION_MODE=AIV
+
+vllm serve Qwen/Qwen3.6-27B \
+  --tensor-parallel-size 2 --dtype bfloat16 --language-model-only \
+  --no-async-scheduling --no-enable-prefix-caching \
+  --max-model-len 3072 --max-num-seqs 32 --max-num-batched-tokens 2048 \
+  --gpu-memory-utilization 0.85 \
+  --compilation-config '{"cudagraph_mode":"FULL_DECODE_ONLY"}' \
+  --speculative-config '{"method":"mtp_dflash2","model":"JetBrains/Qwen3.6-27B-DFlash2","num_speculative_tokens":7}'
+```
+
+This graph configuration uses `flash_attn_npu_3`. For eager execution, replace
+`--compilation-config` and its argument with `--enforce-eager`. Both modes
+use greedy proposals and the target request's sampling parameters for verification.

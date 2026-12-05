@@ -12,18 +12,26 @@ pytestmark = pytest.mark.skipif(
 
 
 class DMTPBackendCheck:
-    def check_dmtp_attention_backends(self):
+    def check_dmtp_attention_backends(self, method):
         from importlib.util import find_spec
 
         from vllm_ascend.device.hardware_profile import FlashAttentionNpu3Model, get_current_hardware_profile
+        from vllm_ascend.worker.v2.spec_decode.dmtp.speculator import (
+            AscendDMTPSpeculator,
+            AscendExternalDFlash2Speculator,
+        )
 
         runner = self.model_runner
+        assert type(runner.speculator) is (
+            AscendExternalDFlash2Speculator if method == "mtp_dflash2" else AscendDMTPSpeculator
+        )
         fa3_expected = (
             find_spec("flash_attn_npu_3") is not None
             and FlashAttentionNpu3Model.QWEN in get_current_hardware_profile().flash_attn_npu_3_models
         )
         fa3 = ("vllm_ascend.attention.flash_attention_v3", "AscendFlashAttentionBackend")
         draft_groups = [group for groups in runner.speculator.attn_groups for group in groups]
+        assert len({name for group in draft_groups for name in group.layer_names}) == 5
         assert all((group.backend.full_cls_name() == fa3) == fa3_expected for group in draft_groups)
         assert runner._can_skip_spec_cpu_length_sync() == fa3_expected
         if fa3_expected:
@@ -85,7 +93,15 @@ def target_reference():
 
 
 @pytest.mark.parametrize("enforce_eager", [True, False], ids=["eager", "aclgraph"])
-def test_qwen36_dmtp_matches_target_greedy(target_reference, enforce_eager):
+@pytest.mark.parametrize(
+    ("method", "draft", "revision"),
+    [
+        ("mtp_dflash2", "JetBrains/Qwen3.6-27B-DFlash2", "a712ff7e13a7be36a2f8b5efcfb72771c28f9700"),
+        ("dmtp", "Piggy12/Qwen3.6-27B-DMTP", "d3d8d02162c64b88a9000735d260ef479825863e"),
+    ],
+    ids=["mtp_dflash2", "dmtp"],
+)
+def test_qwen36_dmtp_matches_target_greedy(target_reference, method, draft, revision, enforce_eager):
     if not enforce_eager:
         from vllm_ascend.device.hardware_profile import FlashAttentionNpu3Model, get_current_hardware_profile
 
@@ -97,9 +113,9 @@ def test_qwen36_dmtp_matches_target_greedy(target_reference, enforce_eager):
     target, base_config, prompts, sampling, reference = target_reference
     common = dict(base_config, enforce_eager=enforce_eager)
     spec = {
-        "method": "dmtp",
-        "model": "Piggy12/Qwen3.6-27B-DMTP",
-        "revision": "d3d8d02162c64b88a9000735d260ef479825863e",
+        "method": method,
+        "model": draft,
+        "revision": revision,
         "num_speculative_tokens": 7,
     }
     if not enforce_eager:
@@ -108,7 +124,7 @@ def test_qwen36_dmtp_matches_target_greedy(target_reference, enforce_eager):
             "decode_cudagraph_capture_request_sizes": [1, 2],
         }
     with VllmRunner(target, speculative_config=spec, **common) as llm:
-        assert all(llm.model.collective_rpc("check_dmtp_attention_backends"))
+        assert all(llm.model.collective_rpc("check_dmtp_attention_backends", args=(method,)))
         if not enforce_eager:
             llm.model.collective_rpc("count_dmtp_graph_replays")
         stop_after_first = SamplingParams(temperature=0, max_tokens=32, stop_token_ids=[reference[0][0]])

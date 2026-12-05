@@ -16,9 +16,9 @@ from vllm_ascend.worker.utils import copy_kv_cache_blocks_inplace
 
 
 def init_speculator(vllm_config, device, req_states=None):
-    if getattr(vllm_config.speculative_config, "custom_method", None) == "dmtp":
-        # NPUModelRunner creates the actual speculator after replacing request
-        # state. The discarded GPU DMTP instance imports CUDA-only extensions.
+    if getattr(vllm_config.speculative_config, "custom_method", None) in ("dmtp", "mtp_dflash2"):
+        # The NPU runner constructs the proposer after replacing the GPU
+        # runner's request state. Native MTP belongs to that final runner.
         return None
     return _init_speculator(vllm_config, device, req_states)
 

@@ -122,9 +122,9 @@ class NativeMTPBatch:
             self.plans[key] if persistent else plan,
         )
 
-    def forward(self, num_reqs, num_tokens, metadata, model, t1_hidden, t1):
+    def forward(self, num_reqs, num_tokens, metadata, target, t1_hidden, t1):
         hidden = self.native.forward_paged(
             self.input_ids[:num_tokens], self.hidden[:num_tokens], self.positions[:num_tokens], metadata
         )
         t1_hidden[:num_reqs].copy_(hidden[self.last_indices[:num_reqs]])
-        t1[:num_reqs].copy_(model.logits_processor.get_top_tokens(model.lm_head, t1_hidden[:num_reqs]))
+        t1[:num_reqs].copy_(target.logits_processor.get_top_tokens(target.lm_head, t1_hidden[:num_reqs]))
