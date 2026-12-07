@@ -821,6 +821,16 @@ See [vLLM's Prometheus metrics for speculative decoding](https://docs.vllm.ai/en
 
 ## DMTP (experimental)
 
+This experimental checkout removes the Ascend configuration rejections for
+asynchronous scheduling, prefix caching, multimodal targets and a requested
+`num_speculative_tokens` other than seven, for both `dmtp` and `mtp_dflash2`.
+Passing configuration validation does **not** establish runtime support: native
+MTP still owns a private KV cache, and the draft execution retains fixed-width
+assumptions. The baseline commands below remain the reference configuration.
+The change does not relax TP2, BF16, model/checkpoint compatibility or standard
+verification requirements. Test each enabled combination before using its
+outputs or performance results.
+
 Requires vLLM [PR #71185](https://github.com/vllm-project/vllm/pull/71185).
 Apply that PR to the vLLM checkout before enabling DMTP. Ascend uses its upstream
 method registration, checkpoint configuration and DMTP draft model, including

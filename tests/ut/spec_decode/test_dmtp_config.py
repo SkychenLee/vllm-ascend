@@ -47,17 +47,6 @@ def test_dmtp_checkpoint_cannot_fall_through_to_vanilla_dflash():
         validate_dmtp_engine_config(SimpleNamespace(speculative_config=spec))
 
 
-@pytest.mark.parametrize("count", [1, 6, 8])
-def test_rejects_mismatched_proposal_count(count):
-    spec = SimpleNamespace(
-        custom_method="dmtp",
-        draft_model_config=SimpleNamespace(architectures=["DFlash2T1ResidualDraftModel"]),
-        num_speculative_tokens=count,
-    )
-    with pytest.raises(ValueError, match="num_speculative_tokens=7"):
-        DMTPSpeculatorConfig.apply_options(spec)
-
-
 @pytest.fixture
 def dmtp_config():
     parallel = SimpleNamespace(
@@ -147,13 +136,35 @@ def test_standard_dflash2_uses_its_trained_capture_layers_and_sliding_windows(ex
 
 @pytest.mark.parametrize(
     ("key", "value"),
-    [("num_speculative_tokens", 6), ("draft_sample_method", "probabilistic"), ("enable_adaptive_verification", True)],
+    [("draft_sample_method", "probabilistic"), ("enable_adaptive_verification", True)],
 )
 def test_external_dflash2_requires_a_fixed_greedy_proposal(external_config, key, value):
     spec = external_config.speculative_config
     setattr(spec, key, value)
     with pytest.raises(ValueError):
         AscendExternalDFlash2Config.apply_options(spec)
+
+
+@pytest.mark.parametrize("count", [1, 3, 7, 15])
+def test_experimental_external_query_width_follows_requested_length(external_config, count):
+    # This checks configuration only; the fixed-width runtime is not generalized.
+    spec = external_config.speculative_config
+    spec.num_speculative_tokens = count
+    AscendExternalDFlash2Config.apply_options(spec)
+    assert AscendExternalDFlash2Config(spec).num_query_tokens == count + 1
+
+
+@pytest.mark.parametrize("method", ["dmtp", "mtp_dflash2"])
+def test_experimental_engine_options_are_not_rejected(dmtp_config, method):
+    config = dmtp_config
+    config.speculative_config.custom_method = method
+    config.scheduler_config.async_scheduling = True
+    config.cache_config.enable_prefix_caching = True
+    config.model_config.multimodal_config = SimpleNamespace(language_model_only=False)
+    validate_dmtp_engine_config(config)
+    config.parallel_config.tensor_parallel_size = 4
+    with pytest.raises(ValueError, match="TP2"):
+        validate_dmtp_engine_config(config)
 
 
 def test_external_dflash2_rejects_mismatched_draft_checkpoints(external_config):
@@ -256,7 +267,7 @@ def test_rejects_non_bf16_draft(dmtp_config):
         validate_dmtp_engine_config(dmtp_config)
 
 
-def test_non_eager_requires_fa3_and_keeps_scheduling_guards(dmtp_config, monkeypatch):
+def test_non_eager_requires_fa3_and_bf16_kv_cache(dmtp_config, monkeypatch):
     from vllm_ascend.worker.v2.spec_decode.dmtp import config as module
 
     config = dmtp_config
@@ -279,8 +290,7 @@ def test_non_eager_requires_fa3_and_keeps_scheduling_guards(dmtp_config, monkeyp
     config.speculative_config.kv_cache_dtype = None
     validate_dmtp_engine_config(config)
     config.scheduler_config.async_scheduling = True
-    with pytest.raises(ValueError, match="--no-async-scheduling"):
-        validate_dmtp_engine_config(config)
+    validate_dmtp_engine_config(config)
 
 
 def test_parent_defers_gpu_dmtp_until_ascend_request_state_is_ready(monkeypatch):

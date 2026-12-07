@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 import torch
 from vllm.v1.worker.gpu.spec_decode.dflash2.config import DFlash2SpeculatorConfig
-from vllm.v1.worker.gpu.spec_decode.dmtp.config import DMTP_ARCHITECTURE, DMTP_BLOCK_SIZE, DMTP_NUM_SPECULATIVE_TOKENS
+from vllm.v1.worker.gpu.spec_decode.dmtp.config import DMTP_ARCHITECTURE, DMTP_BLOCK_SIZE
 from vllm.v1.worker.gpu.spec_decode.eagle.eagle3_utils import get_eagle3_aux_layers_from_config
 
 from vllm_ascend.device.hardware_profile import FlashAttentionNpu3Model, get_current_hardware_profile
@@ -25,8 +25,6 @@ class AscendExternalDFlash2Config(DFlash2SpeculatorConfig):
         if draft is None or "DFlash2DraftModel" not in (draft.architectures or ()):
             raise ValueError("method='mtp_dflash2' requires a DFlash2DraftModel draft.")
         hf = draft.hf_config
-        if spec.num_speculative_tokens != DMTP_NUM_SPECULATIVE_TOKENS:
-            raise ValueError("mtp_dflash2 requires num_speculative_tokens=7.")
         if cls(spec).sample_from_anchor:
             raise ValueError(
                 "mtp_dflash2 requires a fill-in DFlash2 draft, but the draft sets sample_from_anchor=True."
@@ -117,8 +115,6 @@ def validate_dmtp_engine_config(config: "VllmConfig") -> None:
     if spec.rejection_sample_method != "standard" or spec.num_speculative_tokens_per_batch_size is not None:
         raise ValueError("DMTP on Ascend requires standard verification and a fixed draft length.")
     _validate_dmtp_model_pair(spec, config.model_config.max_model_len)
-    if config.scheduler_config.async_scheduling:
-        raise ValueError("DMTP requires --no-async-scheduling.")
     if not config.model_config.enforce_eager and find_spec("flash_attn_npu_3") is None:
         raise ValueError("DMTP without --enforce-eager requires flash_attn_npu_3 for batched native MTP attention.")
     if (
@@ -132,8 +128,6 @@ def validate_dmtp_engine_config(config: "VllmConfig") -> None:
         "bfloat16",
     ):
         raise ValueError("DMTP currently requires a BF16 KV cache.")
-    if config.cache_config.enable_prefix_caching:
-        raise ValueError("DMTP requires --no-enable-prefix-caching.")
     parallel = config.parallel_config
     if (
         parallel.pipeline_parallel_size != 1
@@ -144,9 +138,6 @@ def validate_dmtp_engine_config(config: "VllmConfig") -> None:
         or parallel.tensor_parallel_size != 2
     ):
         raise ValueError("DMTP currently requires TP2 for both models and PP/DP/PCP/DCP of 1.")
-    mm_config = config.model_config.multimodal_config
-    if mm_config is not None and not mm_config.language_model_only:
-        raise ValueError("DMTP accepts text inputs only. Set --language-model-only.")
     if getattr(parallel, "enable_batch_sharded_sampling", False):
         raise ValueError("DMTP does not support batch-sharded sampling.")
     if config.kv_transfer_config is not None or config.lora_config is not None:
