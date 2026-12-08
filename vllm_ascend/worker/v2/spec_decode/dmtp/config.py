@@ -135,9 +135,8 @@ def validate_dmtp_engine_config(config: "VllmConfig") -> None:
         or parallel.prefill_context_parallel_size != 1
         or parallel.decode_context_parallel_size != 1
         or spec.draft_parallel_config.tensor_parallel_size != parallel.tensor_parallel_size
-        or parallel.tensor_parallel_size != 2
     ):
-        raise ValueError("DMTP currently requires TP2 for both models and PP/DP/PCP/DCP of 1.")
+        raise ValueError("DMTP requires matching target and draft TP sizes and PP/DP/PCP/DCP of 1.")
     if getattr(parallel, "enable_batch_sharded_sampling", False):
         raise ValueError("DMTP does not support batch-sharded sampling.")
     if config.kv_transfer_config is not None or config.lora_config is not None:

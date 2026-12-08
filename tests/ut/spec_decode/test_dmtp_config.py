@@ -77,7 +77,7 @@ def dmtp_config():
     return SimpleNamespace(
         speculative_config=SimpleNamespace(
             custom_method="dmtp",
-            draft_parallel_config=parallel,
+            draft_parallel_config=SimpleNamespace(**vars(parallel)),
             target_model_config=target,
             draft_model_config=draft,
             draft_sample_method="greedy",
@@ -154,16 +154,37 @@ def test_experimental_external_query_width_follows_requested_length(external_con
     assert AscendExternalDFlash2Config(spec).num_query_tokens == count + 1
 
 
-@pytest.mark.parametrize("method", ["dmtp", "mtp_dflash2"])
-def test_experimental_engine_options_are_not_rejected(dmtp_config, method):
-    config = dmtp_config
-    config.speculative_config.custom_method = method
+@pytest.mark.parametrize("config_fixture", ["dmtp_config", "external_config"])
+@pytest.mark.parametrize("tp_size", [1, 2, 4, 8])
+def test_experimental_engine_options_are_not_rejected(request, config_fixture, tp_size):
+    config = request.getfixturevalue(config_fixture)
+    config.parallel_config.tensor_parallel_size = tp_size
+    config.speculative_config.draft_parallel_config.tensor_parallel_size = tp_size
     config.scheduler_config.async_scheduling = True
     config.cache_config.enable_prefix_caching = True
     config.model_config.multimodal_config = SimpleNamespace(language_model_only=False)
     validate_dmtp_engine_config(config)
-    config.parallel_config.tensor_parallel_size = 4
-    with pytest.raises(ValueError, match="TP2"):
+
+
+@pytest.mark.parametrize("config_fixture", ["dmtp_config", "external_config"])
+@pytest.mark.parametrize(("target_tp", "draft_tp"), [(1, 2), (2, 1), (2, 4), (4, 2)])
+def test_rejects_mismatched_target_and_draft_tp(request, config_fixture, target_tp, draft_tp):
+    config = request.getfixturevalue(config_fixture)
+    config.parallel_config.tensor_parallel_size = target_tp
+    config.speculative_config.draft_parallel_config.tensor_parallel_size = draft_tp
+    with pytest.raises(ValueError, match="matching target and draft TP sizes"):
+        validate_dmtp_engine_config(config)
+
+
+@pytest.mark.parametrize("config_fixture", ["dmtp_config", "external_config"])
+@pytest.mark.parametrize(
+    "parallelism",
+    ["pipeline_parallel_size", "data_parallel_size", "prefill_context_parallel_size", "decode_context_parallel_size"],
+)
+def test_rejects_unsupported_parallelism(request, config_fixture, parallelism):
+    config = request.getfixturevalue(config_fixture)
+    setattr(config.parallel_config, parallelism, 2)
+    with pytest.raises(ValueError, match="PP/DP/PCP/DCP of 1"):
         validate_dmtp_engine_config(config)
 
 

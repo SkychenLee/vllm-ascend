@@ -824,12 +824,16 @@ See [vLLM's Prometheus metrics for speculative decoding](https://docs.vllm.ai/en
 This experimental checkout removes the Ascend configuration rejections for
 asynchronous scheduling, prefix caching, multimodal targets and a requested
 `num_speculative_tokens` other than seven, for both `dmtp` and `mtp_dflash2`.
+The TP2-only configuration check is also removed: set `--tensor-parallel-size`
+to the desired size and keep `draft_tensor_parallel_size` equal to it (or leave
+the draft size unset to inherit the target size). PP/DP/PCP/DCP must remain one.
 Passing configuration validation does **not** establish runtime support: native
 MTP still owns a private KV cache, and the draft execution retains fixed-width
 assumptions. The baseline commands below remain the reference configuration.
-The change does not relax TP2, BF16, model/checkpoint compatibility or standard
-verification requirements. Test each enabled combination before using its
-outputs or performance results.
+Non-TP2 sizes have configuration-test coverage only, without NPU inference
+validation. The change does not relax BF16, model/checkpoint compatibility or
+standard verification requirements. Test each enabled combination before using
+its outputs or performance results.
 
 Requires vLLM [PR #71185](https://github.com/vllm-project/vllm/pull/71185).
 Apply that PR to the vLLM checkout before enabling DMTP. Ascend uses its upstream
@@ -842,7 +846,7 @@ uses the target's native MTP layer to predict the first candidate. DFlash2 recei
 the last emitted token, the MTP candidate and six masks. It scores six more
 candidates and the target verifies all seven together.
 
-The experimental path targets Ascend A3 with TP2 and text generation. Use
+The tested baseline uses Ascend A3 with TP2 and text generation. Use
 standard tensor parallelism, synchronous scheduling, disabled
 prefix caching and a context within the draft model's limit (3,072 tokens for
 the tested Qwen3.6-27B DMTP checkpoint). Draft proposals are greedy. For
