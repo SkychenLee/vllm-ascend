@@ -92,6 +92,7 @@ configuration rather than the runner input or sampling interface.
 | [dcp/sfa_dcp_merge.py](dcp/sfa_dcp_merge.py) | Model/attention primitive or shared utility |
 | [sharded_indexer.py](sharded_indexer.py) | DCP candidate transport and causal metadata |
 | [dspark_swa_indices.py](dspark_swa_indices.py) | Model/attention primitive or shared utility |
+| [eagle4_head.py](eagle4_head.py) | EAGLE4 selected LM-head scoring; [operator document](docs/eagle4_head.md) |
 | [engram_gate.py](engram_gate.py) | Model/attention primitive or shared utility |
 | [engram_hash.py](engram_hash.py) | Model/attention primitive or shared utility |
 | [engram_lookup.py](engram_lookup.py) | Model/attention primitive or shared utility |

@@ -54,7 +54,16 @@ def build_model_args(eval_config, tp_size):
         "tensor_parallel_size",
         "enforce_eager",
         "enable_thinking",
+        "max_gen_toks",
         "quantization",
+        "speculative_config",
+        "language_model_only",
+        "enable_prefix_caching",
+        "async_scheduling",
+        "max_num_seqs",
+        "max_num_batched_tokens",
+        "compilation_config",
+        "seed",
     ]:
         val = serve_cfg.get(s, None)
         if val is not None:

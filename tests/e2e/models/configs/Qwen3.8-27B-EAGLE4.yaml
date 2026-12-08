@@ -1,0 +1,45 @@
+# Measured with lm-eval 0.4.12 official gsm8k, 1319 questions, API backend.
+# Run: lm-eval-official-eagle4-k7-02 (2026-12-08); 4 length-limited answers included.
+# This in-process vllm regression config has not itself been evaluated end to end.
+# API/in-process batching equivalence is not implied by matching task settings.
+# Raw results.json SHA256: a8d83c9954832e7d4352d9ea1493cb256aded7a3851b3363337e7aa267b7c3ff
+model_name: "Qwen/Qwen3.8-27B"
+model_type: "vllm"
+hardware: "Ascend910_9362, tensor parallel 2"
+
+serve:
+  tensor_parallel_size: 2
+  dtype: bfloat16
+  max_model_len: 8192
+  gpu_memory_utilization: 0.85
+  trust_remote_code: false
+  language_model_only: true
+  enable_thinking: false
+  max_gen_toks: 1024
+  seed: 1234
+  enable_prefix_caching: false
+  async_scheduling: false
+  max_num_seqs: 32
+  max_num_batched_tokens: 2048
+  compilation_config:
+    cudagraph_mode: FULL_DECODE_ONLY
+    decode_cudagraph_capture_request_sizes: [1, 2, 4, 8, 16, 32]
+  speculative_config:
+    method: eagle4
+    model: "EAGLE-Corp/Qwen3.8-27B-EAGLE4"
+    num_speculative_tokens: 7
+
+tasks:
+  - name: gsm8k
+    metrics:
+      - name: "exact_match,strict-match"
+        value: 0.9704321455648218
+      - name: "exact_match,flexible-extract"
+        value: 0.9711902956785443
+
+# Official lm-eval sampler chooses the examples with fewshot seed 1234.
+# Do not prepend the custom benchmark's fixed eight examples to this task.
+num_fewshot: 8
+apply_chat_template: true
+fewshot_as_multiturn: true
+batch_size: "auto"

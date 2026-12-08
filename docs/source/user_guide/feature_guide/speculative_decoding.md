@@ -18,6 +18,7 @@ vLLM Ascend follows upstream vLLM's **speculator-verifier** architecture for spe
 | [`ngram`](#n-gram) | Prompt n-gram matches on the NPU |
 | [`eagle`](#eagle) | A matching EAGLE checkpoint |
 | [`eagle3`](#eagle-3) | A matching EAGLE-3 checkpoint |
+| [`eagle4`](../../tutorials/models/Qwen3.8-27B-EAGLE4.md) | A matching EAGLE4 checkpoint, using a fixed autoregressive chain |
 | [`mtp`](#mtp) | Multi-Token Prediction weights built into the target or supplied by a matching assistant checkpoint |
 | [`dflash`](#dflash) | A DFlash, [DFlash2](#dflash2), [LiLiCorr](#lilicorr), or [DSpine](#dspine) checkpoint |
 | [`dspark`](#dspark) | A matching DSpark checkpoint |

@@ -2,6 +2,10 @@ from vllm import ModelRegistry
 
 
 def register_model():
+    from vllm_ascend.worker.v2.spec_decode.eagle4.config import register_eagle4
+
+    register_eagle4()
+    ModelRegistry.register_model("LlamaForCausalLMEagle4", "vllm_ascend.models.llama_eagle4:AscendEagle4ForCausalLM")
     ModelRegistry.register_model(
         "Lfm2VlForConditionalGeneration",
         "vllm_ascend.models.lfm2_vl:AscendLfm2VLForConditionalGeneration",
